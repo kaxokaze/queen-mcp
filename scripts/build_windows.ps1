@@ -40,8 +40,6 @@ try {
         "--collect-all", "mcp_types",
         "--collect-all", "uvicorn",
         "--collect-all", "starlette",
-        "--collect-all", "PySide6",
-        "--collect-all", "shiboken6",
         "--collect-all", "httpx2",
         "--add-binary", "vendor\cloudflared.exe;.",
         "main.py"
