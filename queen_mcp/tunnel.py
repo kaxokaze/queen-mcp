@@ -3,14 +3,33 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import threading
+from pathlib import Path
 from typing import Callable
+
+
+def _bundled_cloudflared() -> str | None:
+    """Find cloudflared bundled by PyInstaller or available in source checkout."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    candidate = base / "cloudflared.exe"
+    if candidate.is_file():
+        return str(candidate)
+    source_candidate = Path(__file__).resolve().parent.parent / "vendor" / "cloudflared.exe"
+    if source_candidate.is_file():
+        return str(source_candidate)
+    return None
 
 
 class CloudflareTunnel:
     def __init__(self, executable: str | None = None,
                  on_output: Callable[[str], None] | None = None) -> None:
-        self.executable = executable or shutil.which("cloudflared") or shutil.which("cloudflared.exe")
+        self.executable = (
+            executable
+            or _bundled_cloudflared()
+            or shutil.which("cloudflared")
+            or shutil.which("cloudflared.exe")
+        )
         self.on_output = on_output or (lambda line: None)
         self.process: subprocess.Popen | None = None
         self.url: str | None = None
@@ -18,7 +37,7 @@ class CloudflareTunnel:
     def start_quick(self, local_url: str = "http://127.0.0.1:8765") -> None:
         if not self.executable:
             raise FileNotFoundError(
-                "cloudflared was not found. Install it or place cloudflared.exe on PATH."
+                "Bundled cloudflared was not found. Re-download the portable app or select cloudflared.exe."
             )
         self.process = subprocess.Popen(
             [self.executable, "tunnel", "--no-autoupdate", "--url", local_url],
