@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal, QObject
+
+from PySide6.QtCore import Qt, Signal, QObject, QStandardPaths
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFileDialog, QRadioButton, QButtonGroup, QLineEdit, QTextEdit, QMessageBox,
@@ -37,7 +39,11 @@ class MainWindow(QMainWindow):
         self.signals.state.connect(self.set_state)
         self.runtime = ServerRuntime(self.signals.log.emit, self.signals.state.emit)
         self.project_path: Path | None = None
+        self.settings_path = Path(QStandardPaths.writableLocation(
+            QStandardPaths.AppDataLocation
+        )) / "settings.json"
         self._build_ui()
+        self._load_settings()
 
     def _build_ui(self):
         central = QWidget()
@@ -88,7 +94,7 @@ class MainWindow(QMainWindow):
         desc2.setObjectName("muted")
         access_panel.addWidget(desc2)
 
-        tunnel_panel = self._panel(layout, "3  CLOUDFLARE")
+        tunnel_panel = self._panel(layout, "3  CLOUDFLARE QUICK TUNNEL")
         tunnel_row = QHBoxLayout()
         self.cloudflared_edit = QLineEdit()
         self.cloudflared_edit.setPlaceholderText("cloudflared.exe path (optional if on PATH)")
@@ -155,16 +161,43 @@ class MainWindow(QMainWindow):
         parent_layout.addWidget(panel)
         return box
 
+    def _load_settings(self):
+        try:
+            data = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            folder = data.get("project_folder")
+            if folder and Path(folder).is_dir():
+                self.project_path = Path(folder)
+                self.folder_edit.setText(folder)
+            self.cloudflared_edit.setText(data.get("cloudflared_path", ""))
+            if data.get("access_mode") == "unrestricted":
+                self.unrestricted_radio.setChecked(True)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_settings(self):
+        data = {
+            "project_folder": str(self.project_path) if self.project_path else "",
+            "cloudflared_path": self.cloudflared_edit.text().strip(),
+            "access_mode": "unrestricted" if self.unrestricted_radio.isChecked() else "restricted",
+        }
+        try:
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            self.settings_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self.append_log("Could not save settings: " + str(exc))
+
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Select project folder")
         if folder:
             self.project_path = Path(folder)
             self.folder_edit.setText(folder)
+            self._save_settings()
 
     def choose_cloudflared(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select cloudflared.exe", "", "Executable (*.exe);;All files (*)")
         if path:
             self.cloudflared_edit.setText(path)
+            self._save_settings()
 
     def start_server(self):
         if not self.project_path:
@@ -178,6 +211,7 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.Yes:
                 return
+        self._save_settings()
         self.start_btn.setEnabled(False)
         try:
             token = self.runtime.start(self.project_path, self.restricted_radio.isChecked(),
