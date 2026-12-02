@@ -1,10 +1,11 @@
-.venv/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.venv/
+venv/
 build/
 dist/
 *.spec
-installer/Output/
-.env
+vendor/*.exe
+!vendor/.gitkeep
 *.log
-.pytest_cache/

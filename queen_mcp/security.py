@@ -3,6 +3,6 @@ from __future__ import annotations
 import secrets
 
 
-def new_session_token() -> str:
-    """Create a high-entropy bearer token for one server session."""
-    return secrets.token_urlsafe(36)
+def create_session_token() -> str:
+    """Return a fresh 256-bit bearer token for one running session."""
+    return secrets.token_urlsafe(32)

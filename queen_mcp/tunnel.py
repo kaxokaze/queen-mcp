@@ -1,68 +1,114 @@
 from __future__ import annotations
 
-import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
 
-def _bundled_cloudflared() -> str | None:
-    """Find cloudflared bundled by PyInstaller or available in source checkout."""
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    candidate = base / "cloudflared.exe"
-    if candidate.is_file():
-        return str(candidate)
-    source_candidate = Path(__file__).resolve().parent.parent / "vendor" / "cloudflared.exe"
-    if source_candidate.is_file():
-        return str(source_candidate)
-    return None
+QUICK_TUNNEL_PATTERN = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
 
 
-class CloudflareTunnel:
-    def __init__(self, executable: str | None = None,
-                 on_output: Callable[[str], None] | None = None) -> None:
-        self.executable = (
-            executable
-            or _bundled_cloudflared()
-            or shutil.which("cloudflared")
-            or shutil.which("cloudflared.exe")
-        )
-        self.on_output = on_output or (lambda line: None)
-        self.process: subprocess.Popen | None = None
+def find_cloudflared(explicit_path: str | None = None) -> str:
+    """Find an explicitly selected, bundled, or PATH-installed cloudflared executable."""
+    if explicit_path:
+        candidate = Path(explicit_path).expanduser()
+        if not candidate.is_file():
+            raise FileNotFoundError(f"cloudflared executable not found: {candidate}")
+        return str(candidate.resolve())
+
+    bundle_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    candidates = [
+        bundle_dir / "cloudflared.exe",
+        Path(__file__).resolve().parent.parent / "vendor" / "cloudflared.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
+
+    found = shutil.which("cloudflared.exe") or shutil.which("cloudflared")
+    if found:
+        return found
+    raise FileNotFoundError(
+        "cloudflared was not found. Use the portable QueenMCP.exe or select cloudflared.exe."
+    )
+
+
+class CloudflareQuickTunnel:
+    """Owns one cloudflared Quick Tunnel process and its output reader."""
+
+    def __init__(self, executable: str, on_log: Callable[[str], None] | None = None) -> None:
+        self.executable = executable
+        self.on_log = on_log or (lambda _line: None)
+        self.process: subprocess.Popen[str] | None = None
         self.url: str | None = None
+        self._url_event = threading.Event()
+        self._reader: threading.Thread | None = None
+        self._last_error = ""
 
-    def start_quick(self, local_url: str = "http://127.0.0.1:8765") -> None:
-        if not self.executable:
-            raise FileNotFoundError(
-                "Bundled cloudflared was not found. Re-download the portable app or select cloudflared.exe."
-            )
+    def start(self, local_url: str) -> None:
+        if self.process and self.process.poll() is None:
+            raise RuntimeError("Cloudflare Tunnel is already running")
         self.process = subprocess.Popen(
             [self.executable, "tunnel", "--no-autoupdate", "--url", local_url],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        threading.Thread(target=self._read_output, daemon=True).start()
+        self._reader = threading.Thread(
+            target=self._read_output, daemon=True, name="queen-cloudflared-output"
+        )
+        self._reader.start()
 
     def _read_output(self) -> None:
-        assert self.process and self.process.stdout
-        for line in self.process.stdout:
-            line = line.rstrip()
-            self.on_output(line)
-            if "trycloudflare.com" in line:
-                import re
-                match = re.search(r"https://[a-zA-Z0-9.-]+\.trycloudflare\.com", line)
-                if match:
-                    self.url = match.group(0)
+        process = self.process
+        if not process or not process.stdout:
+            return
+        for raw_line in process.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            # Cloudflared can emit ANSI terminal colour codes even when piped.
+            clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
+            self.on_log(clean[:1200])
+            match = QUICK_TUNNEL_PATTERN.search(clean)
+            if match:
+                self.url = match.group(0).rstrip(".,)")
+                self._url_event.set()
+        if process.poll() not in (None, 0):
+            self._last_error = f"cloudflared exited with code {process.returncode}"
+
+    def wait_for_url(self, timeout: float = 60, stop_event: threading.Event | None = None) -> str:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._url_event.wait(0.25):
+                assert self.url
+                return self.url
+            if stop_event and stop_event.is_set():
+                raise RuntimeError("Tunnel startup was cancelled")
+            if self.process and self.process.poll() is not None:
+                detail = self._last_error or f"cloudflared exited with code {self.process.returncode}"
+                raise RuntimeError(detail)
+        raise TimeoutError("Cloudflare Quick Tunnel did not provide a public URL within 60 seconds")
 
     def stop(self) -> None:
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
+        process = self.process
+        if process and process.poll() is None:
+            process.terminate()
             try:
-                self.process.wait(timeout=5)
+                process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.process.kill()
+                process.kill()
+                process.wait(timeout=3)
+        if self._reader and self._reader.is_alive() and threading.current_thread() is not self._reader:
+            self._reader.join(timeout=2)
         self.process = None

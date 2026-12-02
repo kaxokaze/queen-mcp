@@ -1,20 +1,36 @@
 from __future__ import annotations
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+import secrets
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 
-class BearerAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, token: str):
-        super().__init__(app)
-        self.expected = f"Bearer {token}"
+class BearerTokenMiddleware:
+    """Small raw-ASGI bearer guard; avoids BaseHTTPMiddleware streaming issues."""
 
-    async def dispatch(self, request, call_next):
-        # Keep health endpoint available only on loopback for local readiness checks.
-        if request.url.path == "/health":
-            return JSONResponse({"status": "ok"})
-        supplied = request.headers.get("authorization", "")
-        if supplied != self.expected:
-            return JSONResponse({"error": "Unauthorized"}, status_code=401,
-                                headers={"WWW-Authenticate": "Bearer"})
-        return await call_next(request)
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self.expected = f"Bearer {token}".encode("utf-8")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        supplied = headers.get(b"authorization", b"")
+        if not secrets.compare_digest(supplied, self.expected):
+            body = b'{"error":"Unauthorized"}'
+            await send({
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (b"www-authenticate", b"Bearer"),
+                    (b"cache-control", b"no-store"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        await self.app(scope, receive, send)

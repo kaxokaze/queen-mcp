@@ -1,260 +1,401 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QObject, QStandardPaths
+from PySide6.QtCore import QSettings, Qt, QThread, Signal, QObject
+from PySide6.QtGui import QCloseEvent, QFont
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFileDialog, QRadioButton, QButtonGroup, QLineEdit, QTextEdit, QMessageBox,
-    QFrame, QApplication,
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .runtime import ServerRuntime
 
 
-class Signals(QObject):
-    log = Signal(str)
-    state = Signal(str)
+class AppSignals(QObject):
+    log_line = Signal(str)
+    state_changed = Signal(str)
+    endpoint_ready = Signal(str)
+
+
+class StartWorker(QThread):
+    started_with_token = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, runtime: ServerRuntime, folder: str, mode: str, cloudflared: str) -> None:
+        super().__init__()
+        self.runtime = runtime
+        self.folder = folder
+        self.mode = mode
+        self.cloudflared = cloudflared
+
+    def run(self) -> None:
+        try:
+            token = self.runtime.start(
+                self.folder,
+                self.mode,
+                self.cloudflared.strip() or None,
+            )
+            self.started_with_token.emit(token)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Queen MCP")
-        self.setMinimumSize(760, 620)
-        self.setStyleSheet("""
-            QMainWindow, QWidget { background: #101319; color: #edf0f5; font-family: Segoe UI; font-size: 10pt; }
-            QFrame#panel { background: #191f29; border: 1px solid #2b3442; border-radius: 12px; }
-            QLabel#muted { color: #9aa6b6; }
-            QPushButton { background: #293445; border: 1px solid #3b4a60; border-radius: 8px; padding: 9px 14px; }
-            QPushButton:hover { background: #35445a; }
-            QPushButton#primary { background: #6958e8; border: none; font-weight: 600; }
-            QPushButton#danger { background: #a83f4d; border: none; }
-            QLineEdit, QTextEdit { background: #0c1016; border: 1px solid #303a49; border-radius: 7px; padding: 8px; selection-background-color: #6958e8; }
-            QRadioButton { spacing: 8px; }
-        """)
-        self.signals = Signals()
-        self.signals.log.connect(self.append_log)
-        self.signals.state.connect(self.set_state)
-        self.runtime = ServerRuntime(self.signals.log.emit, self.signals.state.emit)
-        self.project_path: Path | None = None
-        self.settings_path = Path(QStandardPaths.writableLocation(
-            QStandardPaths.AppDataLocation
-        )) / "settings.json"
-        self._build_ui()
-        self._load_settings()
+        self.setMinimumSize(820, 720)
+        self.resize(900, 780)
+        self.settings = QSettings("kaxokaze", "QueenMCP")
+        self.signals = AppSignals()
+        self.signals.log_line.connect(self._append_log)
+        self.signals.state_changed.connect(self._set_state)
+        self.signals.endpoint_ready.connect(self._set_endpoint)
 
-    def _build_ui(self):
+        self.runtime = ServerRuntime(
+            on_log=self.signals.log_line.emit,
+            on_state=self.signals.state_changed.emit,
+            on_endpoint=self.signals.endpoint_ready.emit,
+        )
+        self.worker: StartWorker | None = None
+        self._build_ui()
+        self._restore_settings()
+
+    def _build_ui(self) -> None:
+        self.setStyleSheet("""
+            QMainWindow, QWidget {
+                background: #10141b;
+                color: #e8edf5;
+                font-family: "Segoe UI";
+                font-size: 10pt;
+            }
+            QFrame#card {
+                background: #181f2a;
+                border: 1px solid #2a3545;
+                border-radius: 13px;
+            }
+            QLabel#muted { color: #9aa8bb; }
+            QLabel#eyebrow {
+                color: #94a3b8;
+                font-size: 8pt;
+                font-weight: 700;
+                letter-spacing: 1.2px;
+            }
+            QPushButton {
+                background: #263347;
+                border: 1px solid #3a4a62;
+                border-radius: 8px;
+                padding: 9px 15px;
+                min-height: 18px;
+            }
+            QPushButton:hover { background: #33445d; }
+            QPushButton:disabled { color: #738096; background: #202936; }
+            QPushButton#primary {
+                color: white;
+                background: #6756e8;
+                border: 0;
+                font-weight: 700;
+                padding: 12px 18px;
+            }
+            QPushButton#primary:hover { background: #7869f0; }
+            QPushButton#stop {
+                color: white;
+                background: #a43e4d;
+                border: 0;
+                font-weight: 600;
+            }
+            QLineEdit, QTextEdit {
+                background: #0d1219;
+                border: 1px solid #303d50;
+                border-radius: 7px;
+                padding: 9px;
+                selection-background-color: #6756e8;
+            }
+            QRadioButton { spacing: 9px; }
+            QRadioButton::indicator { width: 15px; height: 15px; }
+        """)
+
         central = QWidget()
         self.setCentralWidget(central)
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(14)
+        page = QVBoxLayout(central)
+        page.setContentsMargins(27, 24, 27, 22)
+        page.setSpacing(13)
 
         header = QHBoxLayout()
-        title_box = QVBoxLayout()
+        brand = QVBoxLayout()
         title = QLabel("Queen MCP")
-        title.setStyleSheet("font-size: 25pt; font-weight: 700;")
-        subtitle = QLabel("Give your AI assistant controlled access to a local project")
+        title.setFont(QFont("Segoe UI", 24, QFont.Bold))
+        subtitle = QLabel("Connect an AI assistant to a folder on this computer.")
         subtitle.setObjectName("muted")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        header.addLayout(title_box)
+        brand.addWidget(title)
+        brand.addWidget(subtitle)
+        header.addLayout(brand)
         header.addStretch()
-        self.status = QLabel("● STOPPED")
-        self.status.setStyleSheet("color: #9aa6b6; font-weight: 700;")
-        header.addWidget(self.status, alignment=Qt.AlignTop)
-        layout.addLayout(header)
+        self.status_label = QLabel("● STOPPED")
+        self.status_label.setStyleSheet("color: #93a1b5; font-weight: 700;")
+        header.addWidget(self.status_label, alignment=Qt.AlignTop)
+        page.addLayout(header)
 
-        folder_panel = self._panel(layout, "1  PROJECT FOLDER")
+        folder_card, folder_layout = self._card("01  PROJECT FOLDER")
         folder_row = QHBoxLayout()
-        self.folder_edit = QLineEdit()
-        self.folder_edit.setReadOnly(True)
-        self.folder_edit.setPlaceholderText("Choose a folder to expose over MCP...")
-        browse = QPushButton("Browse")
-        browse.clicked.connect(self.choose_folder)
-        folder_row.addWidget(self.folder_edit, 1)
-        folder_row.addWidget(browse)
-        folder_panel.addLayout(folder_row)
+        self.folder_input = QLineEdit()
+        self.folder_input.setReadOnly(True)
+        self.folder_input.setPlaceholderText("Choose the folder you want the AI to work in")
+        browse_button = QPushButton("Browse…")
+        browse_button.clicked.connect(self._choose_folder)
+        folder_row.addWidget(self.folder_input, 1)
+        folder_row.addWidget(browse_button)
+        folder_layout.addLayout(folder_row)
+        hint = QLabel("Restricted mode keeps file operations inside this folder.")
+        hint.setObjectName("muted")
+        folder_layout.addWidget(hint)
+        page.addWidget(folder_card)
 
-        access_panel = self._panel(layout, "2  ACCESS LEVEL")
+        mode_card, mode_layout = self._card("02  ACCESS LEVEL")
         self.restricted_radio = QRadioButton("Restricted")
-        self.unrestricted_radio = QRadioButton("Unrestricted")
         self.restricted_radio.setChecked(True)
-        self.access_group = QButtonGroup(self)
-        self.access_group.addButton(self.restricted_radio)
-        self.access_group.addButton(self.unrestricted_radio)
-        access_panel.addWidget(self.restricted_radio)
-        desc1 = QLabel("Project-only file access. Terminal execution is disabled.")
-        desc1.setObjectName("muted")
-        access_panel.addWidget(desc1)
-        access_panel.addWidget(self.unrestricted_radio)
-        desc2 = QLabel("Arbitrary commands as your Windows user. Can access files outside the selected folder.")
-        desc2.setObjectName("muted")
-        access_panel.addWidget(desc2)
+        self.unrestricted_radio = QRadioButton("Unrestricted")
+        self.restricted_radio.toggled.connect(self._save_settings)
+        self.unrestricted_radio.toggled.connect(self._save_settings)
+        mode_layout.addWidget(self.restricted_radio)
+        restricted_hint = QLabel("Read, create, edit, move and delete project files. No shell or access outside the folder.")
+        restricted_hint.setObjectName("muted")
+        restricted_hint.setWordWrap(True)
+        mode_layout.addWidget(restricted_hint)
+        mode_layout.addSpacing(5)
+        mode_layout.addWidget(self.unrestricted_radio)
+        unrestricted_hint = QLabel("Adds arbitrary shell commands and paths outside the project, as your normal Windows account.")
+        unrestricted_hint.setObjectName("muted")
+        unrestricted_hint.setWordWrap(True)
+        mode_layout.addWidget(unrestricted_hint)
+        page.addWidget(mode_card)
 
-        tunnel_panel = self._panel(layout, "3  CLOUDFLARE QUICK TUNNEL")
+        tunnel_card, tunnel_layout = self._card("03  CLOUDFLARE TUNNEL")
         tunnel_row = QHBoxLayout()
-        self.cloudflared_edit = QLineEdit()
-        self.cloudflared_edit.setPlaceholderText("cloudflared.exe path (optional if on PATH)")
-        tunnel_browse = QPushButton("Locate")
-        tunnel_browse.clicked.connect(self.choose_cloudflared)
-        tunnel_row.addWidget(self.cloudflared_edit, 1)
-        tunnel_row.addWidget(tunnel_browse)
-        tunnel_panel.addLayout(tunnel_row)
+        self.cloudflared_input = QLineEdit()
+        self.cloudflared_input.setPlaceholderText("Bundled cloudflared is used automatically")
+        locate_button = QPushButton("Locate…")
+        locate_button.clicked.connect(self._choose_cloudflared)
+        tunnel_row.addWidget(self.cloudflared_input, 1)
+        tunnel_row.addWidget(locate_button)
+        tunnel_layout.addLayout(tunnel_row)
+        tunnel_hint = QLabel("Quick Tunnel creates a temporary HTTPS address. No router port-forwarding is needed.")
+        tunnel_hint.setObjectName("muted")
+        tunnel_hint.setWordWrap(True)
+        tunnel_layout.addWidget(tunnel_hint)
+        page.addWidget(tunnel_card)
 
-        endpoint_panel = self._panel(layout, "4  CONNECTION")
-        self.endpoint_edit = QLineEdit()
-        self.endpoint_edit.setReadOnly(True)
-        self.endpoint_edit.setPlaceholderText("MCP endpoint appears here after the tunnel starts")
-        self.token_edit = QLineEdit()
-        self.token_edit.setReadOnly(True)
-        self.token_edit.setEchoMode(QLineEdit.Password)
-        self.token_edit.setPlaceholderText("Session token")
-        endpoint_panel.addWidget(QLabel("MCP endpoint"))
-        endpoint_panel.addWidget(self.endpoint_edit)
-        endpoint_panel.addWidget(QLabel("Bearer token"))
+        connection_card, connection_layout = self._card("04  MCP CONNECTION")
+        connection_layout.addWidget(QLabel("Public MCP endpoint"))
         endpoint_row = QHBoxLayout()
-        endpoint_row.addWidget(self.token_edit, 1)
-        self.show_token_btn = QPushButton("Show")
-        self.show_token_btn.clicked.connect(self.toggle_token)
-        copy_token = QPushButton("Copy token")
-        copy_token.clicked.connect(lambda: QApplication.clipboard().setText(self.token_edit.text()))
-        endpoint_row.addWidget(self.show_token_btn)
-        endpoint_row.addWidget(copy_token)
-        endpoint_panel.addLayout(endpoint_row)
-        copy_endpoint = QPushButton("Copy MCP endpoint")
-        copy_endpoint.clicked.connect(lambda: QApplication.clipboard().setText(self.endpoint_edit.text()))
-        endpoint_panel.addWidget(copy_endpoint)
+        self.endpoint_input = QLineEdit()
+        self.endpoint_input.setReadOnly(True)
+        self.endpoint_input.setPlaceholderText("https://…trycloudflare.com/mcp")
+        endpoint_copy = QPushButton("Copy URL")
+        endpoint_copy.clicked.connect(lambda: self._copy(self.endpoint_input.text(), "Endpoint"))
+        endpoint_row.addWidget(self.endpoint_input, 1)
+        endpoint_row.addWidget(endpoint_copy)
+        connection_layout.addLayout(endpoint_row)
+
+        connection_layout.addWidget(QLabel("Session bearer token"))
+        token_row = QHBoxLayout()
+        self.token_input = QLineEdit()
+        self.token_input.setReadOnly(True)
+        self.token_input.setEchoMode(QLineEdit.Password)
+        self.token_input.setPlaceholderText("A new token is generated each time you start")
+        self.token_show_button = QPushButton("Show")
+        self.token_show_button.clicked.connect(self._toggle_token)
+        token_copy = QPushButton("Copy token")
+        token_copy.clicked.connect(lambda: self._copy(self.token_input.text(), "Token"))
+        token_row.addWidget(self.token_input, 1)
+        token_row.addWidget(self.token_show_button)
+        token_row.addWidget(token_copy)
+        connection_layout.addLayout(token_row)
+        page.addWidget(connection_card)
 
         actions = QHBoxLayout()
-        self.start_btn = QPushButton("Start Server + Tunnel")
-        self.start_btn.setObjectName("primary")
-        self.start_btn.clicked.connect(self.start_server)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("danger")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop_server)
-        actions.addWidget(self.start_btn, 1)
-        actions.addWidget(self.stop_btn)
-        layout.addLayout(actions)
+        self.start_button = QPushButton("Start MCP + Tunnel")
+        self.start_button.setObjectName("primary")
+        self.start_button.clicked.connect(self._start)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setObjectName("stop")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self._stop)
+        actions.addWidget(self.start_button, 1)
+        actions.addWidget(self.stop_button)
+        page.addLayout(actions)
 
-        log_panel = self._panel(layout, "ACTIVITY LOG")
-        self.log_box = QTextEdit()
-        self.log_box.setReadOnly(True)
-        self.log_box.setMaximumHeight(125)
-        log_panel.addWidget(self.log_box)
+        log_card, log_layout = self._card("ACTIVITY")
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(95)
+        self.log_view.setMaximumHeight(125)
+        log_layout.addWidget(self.log_view)
+        page.addWidget(log_card)
 
-        warning = QLabel("Keep your bearer token private. Unrestricted mode can execute destructive commands.")
-        warning.setObjectName("muted")
-        layout.addWidget(warning)
+        footer = QLabel(
+            "Keep the bearer token private. Unrestricted mode gives remote callers powerful access "
+            "to everything your Windows account can access."
+        )
+        footer.setObjectName("muted")
+        footer.setWordWrap(True)
+        page.addWidget(footer)
 
-    def _panel(self, parent_layout, heading):
-        panel = QFrame()
-        panel.setObjectName("panel")
-        box = QVBoxLayout(panel)
-        box.setContentsMargins(16, 12, 16, 14)
+    def _card(self, heading: str) -> tuple[QFrame, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("card")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 13, 16, 15)
+        layout.setSpacing(9)
         label = QLabel(heading)
-        label.setStyleSheet("color: #9ba9bb; font-size: 9pt; font-weight: 700; letter-spacing: 1px;")
-        box.addWidget(label)
-        parent_layout.addWidget(panel)
-        return box
+        label.setObjectName("eyebrow")
+        layout.addWidget(label)
+        return frame, layout
 
-    def _load_settings(self):
-        try:
-            data = json.loads(self.settings_path.read_text(encoding="utf-8"))
-            folder = data.get("project_folder")
-            if folder and Path(folder).is_dir():
-                self.project_path = Path(folder)
-                self.folder_edit.setText(folder)
-            self.cloudflared_edit.setText(data.get("cloudflared_path", ""))
-            if data.get("access_mode") == "unrestricted":
-                self.unrestricted_radio.setChecked(True)
-        except (OSError, ValueError, TypeError):
-            pass
+    def _restore_settings(self) -> None:
+        folder = self.settings.value("project_folder", "", str)
+        if folder and Path(folder).is_dir():
+            self.folder_input.setText(folder)
+        self.cloudflared_input.setText(self.settings.value("cloudflared_path", "", str))
+        if self.settings.value("access_level", "restricted", str) == "unrestricted":
+            self.unrestricted_radio.setChecked(True)
 
-    def _save_settings(self):
-        data = {
-            "project_folder": str(self.project_path) if self.project_path else "",
-            "cloudflared_path": self.cloudflared_edit.text().strip(),
-            "access_mode": "unrestricted" if self.unrestricted_radio.isChecked() else "restricted",
-        }
-        try:
-            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-            self.settings_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except OSError as exc:
-            self.append_log("Could not save settings: " + str(exc))
+    def _save_settings(self, *_args) -> None:
+        self.settings.setValue("project_folder", self.folder_input.text())
+        self.settings.setValue("cloudflared_path", self.cloudflared_input.text())
+        self.settings.setValue(
+            "access_level",
+            "unrestricted" if self.unrestricted_radio.isChecked() else "restricted",
+        )
 
-    def choose_folder(self):
+    def _choose_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select project folder")
         if folder:
-            self.project_path = Path(folder)
-            self.folder_edit.setText(folder)
+            self.folder_input.setText(folder)
             self._save_settings()
 
-    def choose_cloudflared(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Select cloudflared.exe", "", "Executable (*.exe);;All files (*)")
+    def _choose_cloudflared(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select cloudflared executable", "", "cloudflared executable (*.exe);;All files (*)"
+        )
         if path:
-            self.cloudflared_edit.setText(path)
+            self.cloudflared_input.setText(path)
             self._save_settings()
 
-    def start_server(self):
-        if not self.project_path:
-            QMessageBox.warning(self, "Project folder required", "Choose a project folder first.")
+    def _start(self) -> None:
+        folder = self.folder_input.text().strip()
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.warning(self, "Choose a project folder", "Select an existing project folder first.")
             return
-        if self.unrestricted_radio.isChecked():
+
+        mode = "unrestricted" if self.unrestricted_radio.isChecked() else "restricted"
+        if mode == "unrestricted":
             answer = QMessageBox.warning(
-                self, "Enable unrestricted access?",
-                "Unrestricted mode allows arbitrary commands as your Windows user and may access or modify files outside the selected folder. The public tunnel makes this capability remotely reachable by whoever has the bearer token. Continue?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                self,
+                "Confirm unrestricted access",
+                "This mode enables arbitrary shell commands and file access beyond the selected folder "
+                "as your Windows user. Anyone who obtains the public endpoint and bearer token can use "
+                "those tools. This does not create a separate sandbox or Administrator account. Continue?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
                 return
+
         self._save_settings()
-        self.start_btn.setEnabled(False)
-        try:
-            token = self.runtime.start(self.project_path, self.restricted_radio.isChecked(),
-                                       self.cloudflared_edit.text().strip() or None)
-            self.token_edit.setText(token)
-            self.append_log("Local MCP server started on 127.0.0.1:8765")
-            self.append_log("Starting Cloudflare Quick Tunnel...")
-        except Exception as exc:
-            self.start_btn.setEnabled(True)
-            QMessageBox.critical(self, "Unable to start", str(exc))
-            self.append_log("ERROR: " + str(exc))
+        self.start_button.setEnabled(False)
+        self.status_label.setText("● STARTING")
+        self.status_label.setStyleSheet("color: #e7bd61; font-weight: 700;")
+        self._append_log(f"Starting in {mode} mode…")
 
-    def stop_server(self):
+        self.worker = StartWorker(
+            self.runtime,
+            folder,
+            mode,
+            self.cloudflared_input.text(),
+        )
+        self.worker.started_with_token.connect(self._server_started)
+        self.worker.failed.connect(self._start_failed)
+        self.worker.start()
+
+    def _server_started(self, token: str) -> None:
+        self.token_input.setText(token)
+        self.stop_button.setEnabled(True)
+        self._append_log("Local MCP server is running. Waiting for the Cloudflare public URL…")
+
+    def _start_failed(self, message: str) -> None:
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
+        self.status_label.setText("● ERROR")
+        self.status_label.setStyleSheet("color: #ef7784; font-weight: 700;")
+        self._append_log("ERROR: " + message)
+        QMessageBox.critical(self, "Could not start Queen MCP", message)
+
+    def _stop(self) -> None:
         self.runtime.stop()
-        self.endpoint_edit.clear()
-        self.token_edit.clear()
-        self.start_btn.setEnabled(True)
-        self.append_log("Server and tunnel stopped")
+        self.endpoint_input.clear()
+        self.token_input.clear()
+        self.start_button.setEnabled(True)
+        self.stop_button.setEnabled(False)
 
-    def append_log(self, line):
-        self.log_box.append(line)
+    def _set_endpoint(self, endpoint: str) -> None:
+        self.endpoint_input.setText(endpoint)
+        self._append_log("Public MCP endpoint is ready.")
 
-    def set_state(self, state):
-        labels = {
-            "starting": ("● STARTING", "#e4b34f"),
-            "running": ("● RUNNING", "#54cc91"),
-            "stopped": ("● STOPPED", "#9aa6b6"),
-            "error": ("● ERROR", "#e66b78"),
+    def _set_state(self, state: str) -> None:
+        styles = {
+            "starting": ("● STARTING", "#e7bd61"),
+            "running": ("● RUNNING", "#54d39b"),
+            "stopped": ("● STOPPED", "#93a1b5"),
+            "error": ("● ERROR", "#ef7784"),
         }
-        label, color = labels.get(state, ("● UNKNOWN", "#9aa6b6"))
-        self.status.setText(label)
-        self.status.setStyleSheet(f"color: {color}; font-weight: 700;")
+        label, color = styles.get(state, ("● UNKNOWN", "#93a1b5"))
+        self.status_label.setText(label)
+        self.status_label.setStyleSheet(f"color: {color}; font-weight: 700;")
         if state == "running":
-            self.endpoint_edit.setText(self.runtime.endpoint or "")
-        if state in {"running", "error", "stopped"}:
-            self.start_btn.setEnabled(state != "running")
-            self.stop_btn.setEnabled(state == "running" or state == "error")
+            self.start_button.setEnabled(False)
+            self.stop_button.setEnabled(True)
+        elif state in {"stopped", "error"}:
+            self.start_button.setEnabled(True)
+            self.stop_button.setEnabled(False)
+            if state == "error":
+                self.token_input.clear()
+                self.endpoint_input.clear()
 
-    def toggle_token(self):
-        visible = self.token_edit.echoMode() == QLineEdit.Password
-        self.token_edit.setEchoMode(QLineEdit.Normal if visible else QLineEdit.Password)
-        self.show_token_btn.setText("Hide" if visible else "Show")
+    def _append_log(self, message: str) -> None:
+        self.log_view.append(message)
 
-    def closeEvent(self, event):
+    def _toggle_token(self) -> None:
+        show = self.token_input.echoMode() == QLineEdit.Password
+        self.token_input.setEchoMode(QLineEdit.Normal if show else QLineEdit.Password)
+        self.token_show_button.setText("Hide" if show else "Show")
+
+    def _copy(self, value: str, label: str) -> None:
+        if not value:
+            return
+        QApplication.clipboard().setText(value)
+        self._append_log(f"{label} copied to clipboard.")
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Queen MCP is still starting",
+                "Wait for startup to finish, then stop the server before closing the app.",
+            )
+            event.ignore()
+            return
         self.runtime.stop()
         event.accept()
