@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) {
 Push-Location $RepoRoot
 try {
     python -m pip install --upgrade pip
-    python -m pip install -r requirements.txt pyinstaller
+    python -m pip install -r requirements.txt "mcp[cli]==2.2.0" pyinstaller
 
     $PyInstallerArgs = @(
         "--noconfirm",
