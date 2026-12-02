@@ -2,18 +2,22 @@
 
 A Windows desktop application that exposes a selected project folder as an authenticated MCP server over a Cloudflare Tunnel.
 
-## Status
+## What you download
 
-Initial implementation. The application provides:
-- A PySide6 desktop GUI to select a project directory and access mode.
-- A local MCP server using Streamable HTTP.
+Queen MCP is distributed as a **single portable GUI executable: `QueenMCP.exe`**. It is not a setup wizard and does not need an installation step. Download the Windows x64 executable from the latest successful GitHub Actions run or GitHub Release, then double-click it.
+
+The executable bundles the pinned Cloudflare `cloudflared.exe` binary, so you do not need to install cloudflared separately.
+
+## Features
+
+- PySide6 desktop GUI to select a project directory and access mode.
+- Local MCP server using Streamable HTTP.
 - Restricted filesystem tools rooted at the selected directory.
-- An explicit unrestricted mode that runs commands as the current Windows user (not automatically as Administrator).
-- Cloudflare Quick Tunnel support through the `cloudflared` executable.
+- Unrestricted mode with terminal commands running as the current Windows user (not automatically as Administrator).
+- Cloudflare Quick Tunnel support.
 - A random bearer token per server session.
-- Start/stop controls, endpoint display, copy button, and logs.
-- PyInstaller packaging and Inno Setup installer script.
-- GitHub Actions workflow to build the Windows installer.
+- Start/stop controls, endpoint display, copy buttons, and activity logs.
+- One-file PyInstaller build distributed directly as `QueenMCP.exe`.
 
 ## Important security note
 
@@ -24,9 +28,9 @@ The server binds to loopback only; Cloudflare Tunnel forwards traffic to it. The
 ## Requirements
 
 - Windows 10 or 11, 64-bit.
-- Python 3.11 or newer for source runs.
 - Internet access for Cloudflare Quick Tunnel.
-- `cloudflared.exe` on PATH or selected in Settings. Install it from the official Cloudflare documentation: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+
+Python is required only when running from source. The portable executable includes the Python runtime and application dependencies.
 
 ## Run from source
 
@@ -38,19 +42,28 @@ pip install -r requirements.txt
 python main.py
 ```
 
-## Build
+## Build the portable EXE
+
+Open PowerShell in the repository folder and run:
 
 ```powershell
 scripts\build_windows.ps1
 ```
 
-For an installer, install Inno Setup 6 and run:
+The output is:
 
-```powershell
-iscc installer\queen-mcp.iss
+```text
+dist\QueenMCP.exe
 ```
 
-The GitHub Actions workflow `.github/workflows/build-windows.yml` builds the installer on Windows and uploads it as a workflow artifact. Pushing a version tag such as `v0.1.0` also creates a GitHub Release with the installer attached.
+The build script downloads the official Cloudflare Windows AMD64 binary from the pinned cloudflared release, verifies its SHA-256 checksum, then bundles it into the single-file executable. See the official [cloudflared releases](https://github.com/cloudflare/cloudflared/releases).
+
+## Download the EXE
+
+The GitHub Actions workflow builds a Windows x64 portable EXE and uploads it as an artifact named `Queen-MCP-Windows-x64`. Pushing a version tag such as `v0.1.0` also attaches `QueenMCP.exe` to a GitHub Release.
+
+- [Latest successful builds and downloadable artifacts](https://github.com/kaxokaze/queen-mcp/actions)
+- [GitHub Releases](https://github.com/kaxokaze/queen-mcp/releases)
 
 ## Connect an MCP client
 
@@ -76,6 +89,6 @@ All filesystem paths are checked against the selected root in restricted mode. S
 ## Notes
 
 - Quick Tunnels are intended for development/testing and use a temporary hostname. For persistent use, configure a named Cloudflare Tunnel separately.
-- The tunnel binary is started as a child process and stopped when the app stops the server.
+- The bundled tunnel binary is started as a child process and stopped when the app stops the server.
 - The bearer token is generated for each run and shown in the GUI. It is not written to the project folder.
 - Back up important files before enabling unrestricted tools.
