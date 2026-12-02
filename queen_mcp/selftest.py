@@ -7,6 +7,9 @@ from pathlib import Path
 
 from mcp import Client
 
+# Import the actual GUI module too, so both the source and packaged smoke tests
+# verify that the Qt desktop layer can be imported.
+from .gui import MainWindow as _MainWindow
 from .server import build_asgi_app, build_mcp_server
 from .security import create_session_token
 
@@ -49,13 +52,12 @@ async def _exercise_mcp_server(root: Path) -> None:
 
 
 def run_self_test() -> bool:
-    """Smoke-test SDK imports, tool registration, in-memory MCP calls and ASGI app creation."""
+    """Smoke-test Qt imports, MCP tool registration, file operations and ASGI app creation."""
     log_path = Path(tempfile.gettempdir()) / "QueenMCP-self-test.log"
     try:
         with tempfile.TemporaryDirectory(prefix="queen-mcp-test-") as directory:
             asyncio.run(_exercise_mcp_server(Path(directory)))
-        log_path.write_text("PASS: MCP server, tools, file read/write, and HTTP app.
-", encoding="utf-8")
+        log_path.write_text("PASS: GUI imports, MCP tools, file read/write, and HTTP app.\n", encoding="utf-8")
         return True
     except Exception:
         log_path.write_text(traceback.format_exc(), encoding="utf-8")
